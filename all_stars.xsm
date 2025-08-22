@@ -1,0 +1,229 @@
+; ------------------------------------------------------------------------------
+;
+; All Stars
+;
+; 256-byte intro for Silly Venture 2k25SE
+;
+; done by Seban/Slight, Summer 2025
+;
+; --> Public Domain <--
+;
+; .O.
+; ..O
+; OOO
+;
+; ------------------------------------------------------------------------------
+
+	opt	h+
+
+record	equ	0
+
+; const
+
+stars	equ	$3f		; number of generated stars
+
+; os locations
+
+gr	equ	$ef9c		; set graphics mode
+locate	equ	$f18f		; get pixel
+os_plot	equ	$f1d8		; put pixel
+col	equ	$2fb		; color of a pixel
+x	equ	$55		; pixel X position
+y	equ	$54		; pixel Y position
+
+; zp variables
+
+regX	equ	$40		; for storing X reg.
+xp	equ	$80		; table for storing X positions of stars
+yp	equ	$c0		; table for storing Y positions of stars
+
+; arrays
+
+dx	equ	$8000		; delta X values
+dy	equ	$8100		; delta Y values
+
+; main code starts here
+
+	org	$4000
+
+main	ldx	#$00		; clear system RTC
+	stx	$14
+	stx	$13
+	
+	lda	#$af		; setup AUDC regs for channels #1 & #2
+	sta	$d201
+	sta	$d203
+
+; PART #1: 1D sprite stars
+
+lp1	ldx	$d40b		; wait for scan-line #0
+	bne	lp1
+	stx	$22f		; turn off ANTIC DMA
+	inx
+	stx	$d00d		; set the sprite shape reg.
+	stx	$d208		; init the POKEY conf. reg.
+
+	lda	$14		; get lo-byte of system RTC...
+
+				; make some sound FX
+	eor	#$ff		; inverse all bits
+	sec
+	ror	@		; /2 + last bit always set (low freq)
+	tay
+	sty	$d200		; setup AUDUF1
+	dey			; make slight phase shift 
+	sty	$d202		; setup AUDUF2
+
+lp2	lda	$400,x		; get stars X-positions
+	adc	$a00,x		; add X-deltas
+	sta	$400,x		; update stars X-positions
+	ldy	$500,x		; get line color from LUT
+	sta	$d40a		; wait for H-sync!
+	sta	$d000		; set sprite X-position
+	sty	$d012		; set sprite color
+	
+	lda	a+1		; get current mask value
+	beq	sk1		; if mask is zero skip gen. star
+
+	lda	$d20a		; get random value
+a	and	#$ff		; apply mask
+j	sta	$400,x		; store new star X-pos.
+
+sk1	inx			; advance to next line
+	cpx	#$f8		; last line?
+	bcc	lp2		; nope! repeat loop!
+
+	inc	j+2		; modify hi-byte of LUT
+	lsr	a+1		; modify mask
+	
+	ldx	$13		; load mid-byte of system RTC into X register
+	beq	lp1		; when zero repeat the loop
+
+; PART#2: pseudo 3d stars (without perspective correction)
+
+part2	dex			; clear X register (1-1=0)
+	stx	$d208		; setup POKEY control reg.
+	stx	$d203		; silence channel #2 by clearing AUDC2
+	stx	$13		; clear the mid-byte of system RTC
+
+	lda	#14		; set gfx mode #14
+	jsr	gr
+
+	lda	#$88		; prepare value for AUDC1 (noise, volume #8)
+	sta	$d201		; setup sound FX 
+	sta	$2c4		; and set the stars color
+
+	ldx	#stars		; # of start to X reg.
+
+sini	jsr	new_st		; generate new star
+	dex			; decr. loop counter
+	bpl	sini		; repeat until done (X>=0)
+	
+	stx	a+1
+
+loop	ldx	#stars		; reload # of stars into X reg.
+
+	lda	$d20a		; get random value
+mod	bit	$d016		; if 1st pass this to nothig, in other passed
+				; BIT mnemonic will be changed to STA,
+				; so the colors of stars will be flickering
+
+	lda	$14		; get lo-byte of system RTC
+	sta	$d200		; store it into ADUF1 (freq of channel will be altered with RTC value)
+
+stlp	lda	#0		; clear the old stars
+	jsr	plot
+
+	lda	dx,x		; update X positions of stars
+	adc	xp,x
+	sta	xp,x
+	bmi	out		; check overflow in X position
+
+	lda	dy,x		; update Y positions of stars
+	adc	yp,x
+	sta	yp,x
+	bpl	*+5		; check overflow in Y position
+out	jsr	new_st		; generate new star if out of screen
+
+	lda	#1		; select color 1
+	jsr	plot		; plot the star
+
+	dex			; decr. loop counter
+	bpl	stlp		; repeat until done
+	
+	lda	$13		; get mid-byte of RTC
+	beq	loop		; repeat loop until the byte is zero
+
+	sec
+	rol	rms+1		; modify the mask for new coordinates generation
+
+	lda	#$8d		; value of "STA" mnemonic
+	sta	mod		; change the BIT for STA (self mod. code)
+
+	jmp	main		; infinity loop
+
+; "born" new star
+
+new_st  jsr	rnd		; get random value
+	sta	xp,x		; set the new. X position
+	tya
+	sta	dx,x		; set the new X delta value
+
+	jsr	rnd		; get next random value
+	sta	yp,x		; set the new. Y position
+	tya
+	sta	dy,x		; set the new Y delta value
+	rts
+
+; randomize new star 
+
+rnd	lda	$d20a		; get random value
+	lsr	@		; div / 2 (we need values < 128) and random C value
+rms	and	#$07		; mask (values 0-7 allowed)
+	beq	*-6		; but if zero is generated repeat generation
+	bcc	*+4		; the sign of generated value will depend on C flag
+	eor	#$ff		; negate
+	tay			; store "raw" value into Y register
+	adc	#32		; adjust value (+32)
+	asl	@		; multiply the output by 2
+	rts
+
+; this subroutine plots the star
+
+plot	sta	col		; set the color of pixel (0=erase pixel, 1 = plot pixel)
+	stx	regX		; remember X register value
+	lda	xp,x		; get star X position from LUT
+	clc
+	adc	#16		; center on X axis (+16)
+	sta	x		; setup X position
+	
+	lda	yp,x		; get star Y position from LUT
+	clc
+	adc	#32		; center on Y axis (+32)
+	sta	y		; setup Y position
+	
+	jsr	os_plot		; call OS plot routine (destroys registers)
+	
+	ldx	regX		; restore X register value
+	rts			; return
+
+; if record is set to "1" then add the wait for key routing before intro starts
+; this is needed when recording the output. When record is set to 0, nothing below
+; is included (default)
+
+	ift	record
+
+w_rec	lda	#$00
+	sta	$22f
+
+	lda	#$04
+	bit	$d20f
+	bne	*-3
+
+	jmp	main
+
+	run	w_rec
+
+	eif
+
+	end
